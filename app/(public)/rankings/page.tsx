@@ -8,10 +8,12 @@ export const revalidate = 60
 export default async function RankingsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>
+  searchParams: Promise<{ q?: string; year?: string }>
 }) {
-  const { q } = await searchParams
+  const { q, year: yearParam } = await searchParams
   const query = q?.trim() ?? ''
+  const yearNum = yearParam ? Number(yearParam) : null
+  const year = (yearNum && Number.isInteger(yearNum) && yearNum >= 1900 && yearNum <= 2099) ? yearNum : null
 
   const supabase = await createClientSafe()
   const rankings: PlayerRanking[] = []
@@ -20,27 +22,49 @@ export default async function RankingsPage({
     type TeamWithMembers = { id: string; club: string | null; team_members: { player_name: string }[] }
     type MatchRow = { id: string; phase_id: string; round: number; participant1_id: string | null; participant2_id: string | null; winner_id: string | null; tournament_phases: { phase_type: string; format: string } | null }
 
+    // 연도 필터: 해당 연도의 tournament ID
+    let yearTournamentIds: string[] | null = null
+    if (year) {
+      const { data: yt } = await supabase
+        .from('tournaments').select('id')
+        .gte('start_date', `${year}-01-01`)
+        .lte('start_date', `${year}-12-31`)
+      yearTournamentIds = (yt ?? []).map((t: { id: string }) => t.id)
+    }
+
+    let indivQ = supabase
+      .from('matches')
+      .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format)')
+      .eq('status', 'completed')
+      .eq('participant1_type', 'player')
+      .not('winner_id', 'is', null)
+    let teamQ = supabase
+      .from('matches')
+      .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format)')
+      .eq('status', 'completed')
+      .eq('participant1_type', 'team')
+      .not('winner_id', 'is', null)
+    let casualQ = supabase
+      .from('casual_games')
+      .select('player1_name, player1_club, player2_name, player2_club, score1, score2')
+
+    if (yearTournamentIds && yearTournamentIds.length > 0) {
+      indivQ = indivQ.in('tournament_phases.divisions.tournaments.id', yearTournamentIds)
+      teamQ = teamQ.in('tournament_phases.divisions.tournaments.id', yearTournamentIds)
+    } else if (yearTournamentIds && yearTournamentIds.length === 0) {
+      // 해당 연도 대회 없음
+      indivQ = indivQ.eq('id', '00000000-0000-0000-0000-000000000000')
+      teamQ = teamQ.eq('id', '00000000-0000-0000-0000-000000000000')
+    }
+    if (year) {
+      casualQ = casualQ.gte('played_at', `${year}-01-01`).lte('played_at', `${year}-12-31`)
+    }
+
     const [
       { data: indivMatches },
       { data: teamMatches },
       { data: casualGames },
-    ] = await Promise.all([
-      supabase
-        .from('matches')
-        .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format)')
-        .eq('status', 'completed')
-        .eq('participant1_type', 'player')
-        .not('winner_id', 'is', null),
-      supabase
-        .from('matches')
-        .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format)')
-        .eq('status', 'completed')
-        .eq('participant1_type', 'team')
-        .not('winner_id', 'is', null),
-      supabase
-        .from('casual_games')
-        .select('player1_name, player1_club, player2_name, player2_club, score1, score2'),
-    ])
+    ] = await Promise.all([indivQ, teamQ, casualQ])
 
     const phaseMaxRound = new Map<string, number>()
     for (const m of [...(indivMatches ?? []), ...(teamMatches ?? [])] as unknown as MatchRow[]) {
@@ -158,12 +182,16 @@ export default async function RankingsPage({
   return (
     <div className="max-w-4xl mx-auto px-4 py-8 space-y-6">
       <div>
-        <h1 className="text-2xl font-bold">랭킹</h1>
-        <p className="text-sm text-muted-foreground mt-1">대회 경기 및 숏게임 결과를 기반으로 산출된 개인 포인트 순위입니다.</p>
+        <h1 className="text-2xl font-bold">
+          랭킹{year ? ` — ${year}년` : ''}
+        </h1>
+        <p className="text-sm text-muted-foreground mt-1">
+          {year ? `${year}년 대회 경기 및 숏게임 결과를 기반으로 산출된 개인 포인트 순위입니다.` : '대회 경기 및 숏게임 결과를 기반으로 산출된 개인 포인트 순위입니다.'}
+        </p>
       </div>
 
       {/* 검색 */}
-      <RankingsSearchForm defaultValue={query} />
+      <RankingsSearchForm defaultValue={query} defaultYear={year} />
 
       {/* 포인트 규칙 안내 */}
       <details className="glass rounded-xl border border-white/10 px-4 py-3">

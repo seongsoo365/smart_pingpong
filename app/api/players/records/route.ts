@@ -12,6 +12,10 @@ export async function GET(req: NextRequest) {
   const includeTournament = req.nextUrl.searchParams.get('include_tournament') !== 'false'
   const includeCasual = req.nextUrl.searchParams.get('include_casual') !== 'false'
   const casualGameIdsParam = req.nextUrl.searchParams.get('casual_game_ids')
+  const yearParam = req.nextUrl.searchParams.get('year')
+  const year = yearParam ? (Number.isInteger(Number(yearParam)) && Number(yearParam) >= 1900 && Number(yearParam) <= 2099 ? Number(yearParam) : null) : null
+  const yearFrom = year ? `${year}-01-01` : null
+  const yearTo = year ? `${year}-12-31` : null
   const hasCasualGameFilter = casualGameIdsParam !== null
   const casualGameIds: string[] = casualGameIdsParam
     ? casualGameIdsParam.split(',').filter((id: string) => UUID_RE.test(id))
@@ -77,7 +81,7 @@ export async function GET(req: NextRequest) {
     if (hasTeamIds) orParts.push(`participant1_id.in.(${teamIds.join(',')}),participant2_id.in.(${teamIds.join(',')})`)
     const orFilter = orParts.join(',')
 
-    const { data: matches, error: matchError } = await supabase
+    let matchesQuery = supabase
       .from('matches')
       .select(`
         id, phase_id, round, match_number, participant1_id, participant2_id,
@@ -92,6 +96,12 @@ export async function GET(req: NextRequest) {
       `)
       .or(orFilter)
       .eq('status', 'completed')
+    if (yearFrom && yearTo) {
+      matchesQuery = matchesQuery
+        .gte('tournament_phases.divisions.tournaments.start_date', yearFrom)
+        .lte('tournament_phases.divisions.tournaments.start_date', yearTo)
+    }
+    const { data: matches, error: matchError } = await matchesQuery
 
     if (matchError) return NextResponse.json({ error: matchError.message }, { status: 500 })
     if (!matches || matches.length === 0) {
@@ -266,6 +276,9 @@ export async function GET(req: NextRequest) {
         casualQuery = casualQuery.in('id', casualGameIds)
       } else {
         casualQuery = casualQuery.or(`player1_name.eq.${nameParam},player2_name.eq.${nameParam}`)
+      }
+      if (yearFrom && yearTo) {
+        casualQuery = casualQuery.gte('played_at', yearFrom).lte('played_at', yearTo)
       }
       const { data: casualGames, error: casualError } = await casualQuery
         .order('played_at', { ascending: false })

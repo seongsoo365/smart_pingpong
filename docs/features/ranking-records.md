@@ -15,17 +15,20 @@
 | 권한 | 공개(비인증). `createClientSafe()` — Supabase 미설정 시 503 |
 
 - **역할**: 전 선수의 누적 레이팅 포인트를 합산·정렬해 랭킹 목록을 반환. 개인전·단체전·일회성 게임을 모두 포함.
-- **입력**: 쿼리 `q`(선택) — 이름 또는 클럽 부분 일치 필터(집계 후 적용).
+- **입력**:
+  - `q`(선택) — 이름 또는 클럽 부분 일치 필터(집계 후 적용).
+  - `year`(선택) — 4자리 정수(1900~2099). 해당 연도의 `tournaments.start_date` 기준 대회 + `casual_games.played_at` 기준 숏게임만 집계. 미지정 시 전체.
 - **출력**: `{ rankings: PlayerRanking[], total }`. 각 항목 `{ rank, name, club, total_points, total_wins, total_games, breakdown: { casual, preliminary, main } }`. **HTTP 캐시**: `Cache-Control: s-maxage=60, stale-while-revalidate=120` (CDN 60초 캐시).
 - **비즈니스 규칙**:
   - 선수 식별 키 = `` `${name}|${club ?? ''}` `` (이름 + 클럽). 동일 키는 하나의 누적 항목으로 병합.
+  - **연도 필터**: `year` 지정 시 (1) `tournaments`에서 `start_date` 범위 조회 → ID 목록, (2) `matches`에 `tournament_phases.divisions.tournaments.id.in(yearTournamentIds)` 적용, (3) `casual_games`에 `played_at` gte/lte 적용. 해당 연도 대회가 없고 casual도 없으면 빈 결과 즉시 반환.
   - **개인전**: `matches` 중 `status='completed'`, `participant1_type='player'`, `winner_id` 존재. 각 경기 양쪽 선수에 `total_games++`, 승자 `total_wins++`, `getMatchRatingPoints()` 결과 포인트 가산.
   - **단체전**: `participant1_type='team'`. 팀의 `team_members` 각 멤버에게 팀 클럽 기준으로 포인트를 동일 배분(멤버별 `total_games++`).
   - **일회성 게임**: `casual_games` — `score1 !== score2`인 게임만. 승자에게 `CASUAL_WIN(10)` 가산.
   - `total_rounds`는 phase별 `max(round)`로 계산(레이팅 라운드 포인트 산정용, FEAT-RNK-04).
   - 정렬: `total_points` 내림차순 → 동점 시 `total_wins` 내림차순. `total_games > 0`만 포함. `rank`는 정렬 순서 index+1.
-- **관련 테이블**: 읽기 `matches`(+ 조인 `tournament_phases(phase_type, format)`), `players`, `teams`(+ `team_members`), `casual_games`. 쓰기 없음.
-- **주의사항**: 병렬 2단계 쿼리(1차: 매치·일회성, 2차: 참가자 정보). `q` 필터는 집계 완료 후 적용하므로 rank는 전체 기준이 아닌 필터 결과 내 순번으로 재부여됨.
+- **관련 테이블**: 읽기 `tournaments`(연도 필터용), `matches`(+ 조인 `tournament_phases(phase_type, format)`), `players`, `teams`(+ `team_members`), `casual_games`. 쓰기 없음.
+- **주의사항**: 병렬 2단계 쿼리(1차: 매치·일회성, 2차: 참가자 정보). `q` 필터는 집계 완료 후 적용하므로 rank는 전체 기준이 아닌 필터 결과 내 순번으로 재부여됨. `year` 필터는 DB 레벨에서 적용(집계 대상 축소).
 
 ---
 
@@ -44,6 +47,7 @@
   - `name`, `club` — 일회성 게임 매칭용(이름/클럽). 단체전 "내 팀" 판별 폴백에도 사용.
   - `include_tournament`(기본 true), `include_casual`(기본 true) — `'false'`로 각 소스 제외.
   - `casual_game_ids` — 있으면 "내가 등록한 게임만" 필터(UUID 검증). 값이 있는데 빈 배열이면 일회성 전적 skip.
+  - `year`(선택) — 4자리 정수(1900~2099). 대회 전적은 `tournaments.start_date`, 일회성 전적은 `played_at` 기준 해당 연도만 포함.
   - `ids`, `team_ids`, `name` 셋 중 모두 없으면 400.
 - **출력**: `{ player: {name, club?}, total_wins, total_losses, rating_points, rating_breakdown: {casual, preliminary, main}, h2h[], matches[] }`. `matches[]`/`h2h[]` 항목에 `opponent_members?: string[]`(단체전 상대 팀 구성원 이름 목록) 포함. 없으면 404(선수 못 찾음).
 - **비즈니스 규칙**:
