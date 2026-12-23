@@ -73,7 +73,12 @@ type MatchRow = {
   participant1_id: string | null
   participant2_id: string | null
   winner_id: string | null
-  tournament_phases: { phase_type: string; format: string } | null
+  tournament_phases: { phase_type: string; format: string }[] | { phase_type: string; format: string } | null
+}
+
+function getPhaseInfo(match: MatchRow): { phase_type: string; format: string } | null {
+  if (!match.tournament_phases) return null
+  return Array.isArray(match.tournament_phases) ? match.tournament_phases[0] ?? null : match.tournament_phases
 }
 
 type CasualRow = {
@@ -212,7 +217,7 @@ export async function GET(req: NextRequest) {
 
   // 개인전
   for (const m of indiv) {
-    const phase = m.tournament_phases
+    const phase = getPhaseInfo(m)
     if (!phase) continue
     const totalRounds = phaseMaxRound.get(m.phase_id) ?? m.round
     const phaseType = phase.phase_type as 'preliminary' | 'main'
@@ -240,7 +245,7 @@ export async function GET(req: NextRequest) {
 
   // 단체전
   for (const m of team) {
-    const phase = m.tournament_phases
+    const phase = getPhaseInfo(m)
     if (!phase) continue
     const totalRounds = phaseMaxRound.get(m.phase_id) ?? m.round
     const phaseType = phase.phase_type as 'preliminary' | 'main'
