@@ -8,8 +8,9 @@ export default function RankingsSearchForm({ defaultValue, defaultYear }: { defa
   const router = useRouter()
   const [q, setQ] = useState(defaultValue)
   const currentYear = new Date().getFullYear()
-  const years: number[] = []
-  for (let y = currentYear; y >= currentYear - 5; y--) years.push(y)
+  const START_YEAR = 2026
+  const endYear = Math.max(currentYear, START_YEAR)
+  const years = Array.from({ length: endYear - START_YEAR + 1 }, (_, i) => endYear - i)
 
   const [year, setYear] = useState<string>(defaultYear ? String(defaultYear) : '')
 

@@ -4,6 +4,58 @@ import { getMatchRatingPoints } from '@/lib/utils/rating'
 
 const UUID_RE = /^[0-9a-f-]{36}$/
 
+function getMatchTournamentStart(match: {
+  tournament_phases:
+    | {
+        divisions:
+          | { tournaments: { start_date: string }[] | { start_date: string } | null }[]
+          | { tournaments: { start_date: string }[] | { start_date: string } | null }
+          | null
+      }[]
+    | {
+        divisions:
+          | { tournaments: { start_date: string }[] | { start_date: string } | null }[]
+          | { tournaments: { start_date: string }[] | { start_date: string } | null }
+          | null
+      }
+    | null
+}): string | null {
+  if (!match.tournament_phases) return null
+  const phase = Array.isArray(match.tournament_phases) ? match.tournament_phases[0] : match.tournament_phases
+  if (!phase?.divisions) return null
+  const divisions = Array.isArray(phase.divisions) ? phase.divisions : [phase.divisions]
+  for (const division of divisions) {
+    if (!division.tournaments) continue
+    const tournaments = Array.isArray(division.tournaments) ? division.tournaments : [division.tournaments]
+    return tournaments[0]?.start_date ?? null
+  }
+  return null
+}
+
+function getMatchPhase(match: {
+  tournament_phases:
+    | {
+        phase_type: string
+        format: string
+        divisions:
+          | { name: string; tournaments: { id: string; name: string; start_date: string }[] | { id: string; name: string; start_date: string } | null }[]
+          | { name: string; tournaments: { id: string; name: string; start_date: string }[] | { id: string; name: string; start_date: string } | null }
+          | null
+      }[]
+    | {
+        phase_type: string
+        format: string
+        divisions:
+          | { name: string; tournaments: { id: string; name: string; start_date: string }[] | { id: string; name: string; start_date: string } | null }[]
+          | { name: string; tournaments: { id: string; name: string; start_date: string }[] | { id: string; name: string; start_date: string } | null }
+          | null
+      }
+    | null
+}) {
+  if (!match.tournament_phases) return null
+  return Array.isArray(match.tournament_phases) ? match.tournament_phases[0] ?? null : match.tournament_phases
+}
+
 export async function GET(req: NextRequest) {
   const idsParam = req.nextUrl.searchParams.get('ids') ?? ''
   const teamIdsParam = req.nextUrl.searchParams.get('team_ids') ?? ''
@@ -13,7 +65,7 @@ export async function GET(req: NextRequest) {
   const includeCasual = req.nextUrl.searchParams.get('include_casual') !== 'false'
   const casualGameIdsParam = req.nextUrl.searchParams.get('casual_game_ids')
   const yearParam = req.nextUrl.searchParams.get('year')
-  const year = yearParam ? (Number.isInteger(Number(yearParam)) && Number(yearParam) >= 1900 && Number(yearParam) <= 2099 ? Number(yearParam) : null) : null
+  const year = yearParam ? (Number.isInteger(Number(yearParam)) && Number(yearParam) >= 2026 && Number(yearParam) <= 2099 ? Number(yearParam) : null) : null
   const yearFrom = year ? `${year}-01-01` : null
   const yearTo = year ? `${year}-12-31` : null
   const hasCasualGameFilter = casualGameIdsParam !== null
@@ -96,20 +148,21 @@ export async function GET(req: NextRequest) {
       `)
       .or(orFilter)
       .eq('status', 'completed')
-    if (yearFrom && yearTo) {
-      matchesQuery = matchesQuery
-        .gte('tournament_phases.divisions.tournaments.start_date', yearFrom)
-        .lte('tournament_phases.divisions.tournaments.start_date', yearTo)
-    }
     const { data: matches, error: matchError } = await matchesQuery
 
     if (matchError) return NextResponse.json({ error: matchError.message }, { status: 500 })
-    if (!matches || matches.length === 0) {
+    const tournamentFilteredMatches = (matches ?? []).filter((match) => {
+      const startDate = getMatchTournamentStart(match)
+      if (!startDate) return false
+      if (yearFrom && yearTo) return startDate >= yearFrom && startDate <= yearTo
+      return startDate >= '2026-01-01'
+    })
+    if (tournamentFilteredMatches.length === 0) {
       // 대회 전적이 없으면 개인전/단체전 관련 로직 없이 넘어감
     } else {
       // phase별 max(round) 계산
       const phaseMaxRound = new Map<string, number>()
-      for (const m of matches) {
+      for (const m of tournamentFilteredMatches) {
         if (!m.phase_id) continue
         const prev = phaseMaxRound.get(m.phase_id) ?? 0
         phaseMaxRound.set(m.phase_id, Math.max(prev, m.round))
@@ -119,7 +172,7 @@ export async function GET(req: NextRequest) {
       const indivIds = new Set<string>()
       // 단체전 참가자 ID 모음 (participant1_type='team')
       const teamSideIds = new Set<string>()
-      for (const m of matches) {
+      for (const m of tournamentFilteredMatches) {
         const type = m.participant1_type as 'player' | 'team'
         if (type === 'player') {
           if (m.participant1_id) indivIds.add(m.participant1_id)
@@ -159,16 +212,17 @@ export async function GET(req: NextRequest) {
       const myPlayerIdSet = new Set(playerIds)
       const myName = playerInfo?.name ?? nameParam
 
-      for (const m of matches) {
+      for (const m of tournamentFilteredMatches) {
         const type = m.participant1_type as 'player' | 'team'
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const phase = m.tournament_phases as unknown as {
-          phase_type: string
-          format: string
-          divisions: { name: string; tournaments: { id: string; name: string; start_date: string } | null } | null
-        } | null
-        const division = phase?.divisions
-        const tournament = division?.tournaments
+        const phase = getMatchPhase(m)
+        const divisions = phase?.divisions
+          ? (Array.isArray(phase.divisions) ? phase.divisions : [phase.divisions])
+          : []
+        const division = divisions[0]
+        const tournaments = division?.tournaments
+          ? (Array.isArray(division.tournaments) ? division.tournaments : [division.tournaments])
+          : []
+        const tournament = tournaments[0]
         const phaseType = (phase?.phase_type ?? 'main') as 'preliminary' | 'main'
         const totalRounds = m.phase_id ? (phaseMaxRound.get(m.phase_id) ?? m.round) : m.round
 
@@ -279,6 +333,8 @@ export async function GET(req: NextRequest) {
       }
       if (yearFrom && yearTo) {
         casualQuery = casualQuery.gte('played_at', yearFrom).lte('played_at', yearTo)
+      } else {
+        casualQuery = casualQuery.gte('played_at', '2026-01-01')
       }
       const { data: casualGames, error: casualError } = await casualQuery
         .order('played_at', { ascending: false })

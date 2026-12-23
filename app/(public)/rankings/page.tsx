@@ -13,34 +13,51 @@ export default async function RankingsPage({
   const { q, year: yearParam } = await searchParams
   const query = q?.trim() ?? ''
   const yearNum = yearParam ? Number(yearParam) : null
-  const year = (yearNum && Number.isInteger(yearNum) && yearNum >= 1900 && yearNum <= 2099) ? yearNum : null
+  const year = (yearNum && Number.isInteger(yearNum) && yearNum >= 2026 && yearNum <= 2099) ? yearNum : null
 
   const supabase = await createClientSafe()
   const rankings: PlayerRanking[] = []
 
   if (supabase) {
     type TeamWithMembers = { id: string; club: string | null; team_members: { player_name: string }[] }
-    type MatchRow = { id: string; phase_id: string; round: number; participant1_id: string | null; participant2_id: string | null; winner_id: string | null; tournament_phases: { phase_type: string; format: string } | null }
+    type MatchRow = { id: string; phase_id: string; round: number; participant1_id: string | null; participant2_id: string | null; winner_id: string | null; tournament_phases: { phase_type: string; format: string; divisions: { tournaments: { id: string; start_date: string }[] | { id: string; start_date: string } | null }[] | { tournaments: { id: string; start_date: string }[] | { id: string; start_date: string } | null } | null }[] | { phase_type: string; format: string; divisions: { tournaments: { id: string; start_date: string }[] | { id: string; start_date: string } | null }[] | { tournaments: { id: string; start_date: string }[] | { id: string; start_date: string } | null } | null } | null }
+
+    const getPhaseInfo = (match: MatchRow) => {
+      if (!match.tournament_phases) return null
+      return Array.isArray(match.tournament_phases) ? match.tournament_phases[0] ?? null : match.tournament_phases
+    }
+
+    const getTournamentId = (match: MatchRow) => {
+      if (!match.tournament_phases) return null
+      const phase = Array.isArray(match.tournament_phases) ? match.tournament_phases[0] : match.tournament_phases
+      if (!phase?.divisions) return null
+      const divisions = Array.isArray(phase.divisions) ? phase.divisions : [phase.divisions]
+      for (const division of divisions) {
+        if (!division.tournaments) continue
+        const tournaments = Array.isArray(division.tournaments) ? division.tournaments : [division.tournaments]
+        return tournaments[0]?.id ?? null
+      }
+      return null
+    }
 
     // 연도 필터: 해당 연도의 tournament ID
-    let yearTournamentIds: string[] | null = null
-    if (year) {
-      const { data: yt } = await supabase
-        .from('tournaments').select('id')
-        .gte('start_date', `${year}-01-01`)
-        .lte('start_date', `${year}-12-31`)
-      yearTournamentIds = (yt ?? []).map((t: { id: string }) => t.id)
-    }
+    const from = year ? `${year}-01-01` : '2026-01-01'
+    const to = year ? `${year}-12-31` : '2099-12-31'
+    const { data: yt } = await supabase
+      .from('tournaments').select('id')
+      .gte('start_date', from)
+      .lte('start_date', to)
+    const yearTournamentIds = new Set((yt ?? []).map((t: { id: string }) => t.id))
 
     let indivQ = supabase
       .from('matches')
-      .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format)')
+      .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format, divisions(tournaments(id, start_date)))')
       .eq('status', 'completed')
       .eq('participant1_type', 'player')
       .not('winner_id', 'is', null)
     let teamQ = supabase
       .from('matches')
-      .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format)')
+      .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format, divisions(tournaments(id, start_date)))')
       .eq('status', 'completed')
       .eq('participant1_type', 'team')
       .not('winner_id', 'is', null)
@@ -48,32 +65,24 @@ export default async function RankingsPage({
       .from('casual_games')
       .select('player1_name, player1_club, player2_name, player2_club, score1, score2')
 
-    if (yearTournamentIds && yearTournamentIds.length > 0) {
-      indivQ = indivQ.in('tournament_phases.divisions.tournaments.id', yearTournamentIds)
-      teamQ = teamQ.in('tournament_phases.divisions.tournaments.id', yearTournamentIds)
-    } else if (yearTournamentIds && yearTournamentIds.length === 0) {
-      // 해당 연도 대회 없음
-      indivQ = indivQ.eq('id', '00000000-0000-0000-0000-000000000000')
-      teamQ = teamQ.eq('id', '00000000-0000-0000-0000-000000000000')
-    }
-    if (year) {
-      casualQ = casualQ.gte('played_at', `${year}-01-01`).lte('played_at', `${year}-12-31`)
-    }
+    casualQ = casualQ.gte('played_at', from).lte('played_at', to)
 
     const [
       { data: indivMatches },
       { data: teamMatches },
       { data: casualGames },
     ] = await Promise.all([indivQ, teamQ, casualQ])
+    const filteredIndivMatches = ((indivMatches ?? []) as unknown as MatchRow[]).filter((match) => yearTournamentIds.has(getTournamentId(match) ?? ''))
+    const filteredTeamMatches = ((teamMatches ?? []) as unknown as MatchRow[]).filter((match) => yearTournamentIds.has(getTournamentId(match) ?? ''))
 
     const phaseMaxRound = new Map<string, number>()
-    for (const m of [...(indivMatches ?? []), ...(teamMatches ?? [])] as unknown as MatchRow[]) {
+    for (const m of [...filteredIndivMatches, ...filteredTeamMatches]) {
       const prev = phaseMaxRound.get(m.phase_id) ?? 0
       phaseMaxRound.set(m.phase_id, Math.max(prev, m.round))
     }
 
-    const indivPlayerIds = [...new Set((indivMatches ?? []).flatMap(m => [m.participant1_id, m.participant2_id]).filter((id): id is string => !!id))]
-    const teamIds = [...new Set((teamMatches ?? []).flatMap(m => [m.participant1_id, m.participant2_id]).filter((id): id is string => !!id))]
+    const indivPlayerIds = [...new Set(filteredIndivMatches.flatMap(m => [m.participant1_id, m.participant2_id]).filter((id): id is string => !!id))]
+    const teamIds = [...new Set(filteredTeamMatches.flatMap(m => [m.participant1_id, m.participant2_id]).filter((id): id is string => !!id))]
 
     const [{ data: players }, { data: teams }] = await Promise.all([
       indivPlayerIds.length > 0
@@ -100,8 +109,8 @@ export default async function RankingsPage({
       return acc.get(k)!
     }
 
-    for (const m of (indivMatches ?? []) as unknown as MatchRow[]) {
-      const phase = m.tournament_phases
+    for (const m of filteredIndivMatches) {
+      const phase = getPhaseInfo(m)
       if (!phase) continue
       const totalRounds = phaseMaxRound.get(m.phase_id) ?? m.round
       const phaseType = phase.phase_type as 'preliminary' | 'main'
@@ -122,8 +131,8 @@ export default async function RankingsPage({
       }
     }
 
-    for (const m of (teamMatches ?? []) as unknown as MatchRow[]) {
-      const phase = m.tournament_phases
+    for (const m of filteredTeamMatches) {
+      const phase = getPhaseInfo(m)
       if (!phase) continue
       const totalRounds = phaseMaxRound.get(m.phase_id) ?? m.round
       const phaseType = phase.phase_type as 'preliminary' | 'main'

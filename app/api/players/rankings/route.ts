@@ -36,7 +36,7 @@ function addPoints(entry: PlayerAccumulator, points: number, phase_type: 'casual
 function parseYear(param: string | null): number | null {
   if (!param) return null
   const n = Number(param)
-  if (!Number.isInteger(n) || n < 1900 || n > 2099) return null
+  if (!Number.isInteger(n) || n < 2026 || n > 2099) return null
   return n
 }
 
@@ -73,12 +73,42 @@ type MatchRow = {
   participant1_id: string | null
   participant2_id: string | null
   winner_id: string | null
-  tournament_phases: { phase_type: string; format: string }[] | { phase_type: string; format: string } | null
+  tournament_phases:
+    | {
+        phase_type: string
+        format: string
+        divisions:
+          | { tournaments: { id: string; start_date: string }[] | { id: string; start_date: string } | null }[]
+          | { tournaments: { id: string; start_date: string }[] | { id: string; start_date: string } | null }
+          | null
+      }[]
+    | {
+        phase_type: string
+        format: string
+        divisions:
+          | { tournaments: { id: string; start_date: string }[] | { id: string; start_date: string } | null }[]
+          | { tournaments: { id: string; start_date: string }[] | { id: string; start_date: string } | null }
+          | null
+      }
+    | null
 }
 
 function getPhaseInfo(match: MatchRow): { phase_type: string; format: string } | null {
   if (!match.tournament_phases) return null
   return Array.isArray(match.tournament_phases) ? match.tournament_phases[0] ?? null : match.tournament_phases
+}
+
+function getTournamentId(match: MatchRow): string | null {
+  if (!match.tournament_phases) return null
+  const phase = Array.isArray(match.tournament_phases) ? match.tournament_phases[0] : match.tournament_phases
+  if (!phase?.divisions) return null
+  const divisions = Array.isArray(phase.divisions) ? phase.divisions : [phase.divisions]
+  for (const division of divisions) {
+    if (!division.tournaments) continue
+    const tournaments = Array.isArray(division.tournaments) ? division.tournaments : [division.tournaments]
+    return tournaments[0]?.id ?? null
+  }
+  return null
 }
 
 type CasualRow = {
@@ -100,53 +130,25 @@ export async function GET(req: NextRequest) {
   const cacheHeaders = { 'Cache-Control': 's-maxage=60, stale-while-revalidate=120' }
 
   // ── 연도 필터: 해당 연도의 tournament ID 목록 ──
-  let yearTournamentIds: string[] | null = null
-  if (year) {
-    const { from, to } = yearRange(year)
-    const { data: yearTournaments } = await supabase
-      .from('tournaments')
-      .select('id')
-      .gte('start_date', from)
-      .lte('start_date', to)
-    yearTournamentIds = (yearTournaments ?? []).map((t: { id: string }) => t.id)
-
-    if (yearTournamentIds.length === 0) {
-      // 해당 연도 대회 없음 → casual_games만 확인
-      const { data: casualGames } = await supabase
-        .from('casual_games')
-        .select('player1_name, player1_club, player2_name, player2_club, score1, score2')
-        .gte('played_at', from)
-        .lte('played_at', to) as { data: CasualRow[] | null }
-      const cg: CasualRow[] = (casualGames ?? []) as CasualRow[]
-      if (cg.length === 0) {
-        return NextResponse.json({ rankings: [], total: 0 }, { headers: cacheHeaders })
-      }
-      const acc = new Map<string, PlayerAccumulator>()
-      for (const g of cg) {
-        if (g.score1 === g.score2) continue
-        const p1Won = g.score1 > g.score2
-        const e1 = getOrCreate(acc, g.player1_name, g.player1_club)
-        e1.total_games++
-        if (p1Won) { e1.total_wins++; addPoints(e1, 10, 'casual') }
-        const e2 = getOrCreate(acc, g.player2_name, g.player2_club)
-        e2.total_games++
-        if (!p1Won) { e2.total_wins++; addPoints(e2, 10, 'casual') }
-      }
-      return NextResponse.json(buildRankings(acc, q), { headers: cacheHeaders })
-    }
-  }
+  const { from, to } = year ? yearRange(year) : { from: '2026-01-01', to: '2099-12-31' }
+  const { data: yearTournaments } = await supabase
+    .from('tournaments')
+    .select('id')
+    .gte('start_date', from)
+    .lte('start_date', to)
+  const yearTournamentIds = new Set((yearTournaments ?? []).map((t: { id: string }) => t.id))
 
   // ── 1차 병렬 쿼리: 개인전 매치, 단체전 매치, 일회성 게임 ──
   let indivQuery = supabase
     .from('matches')
-    .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format)')
+    .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format, divisions(tournaments(id, start_date)))')
     .eq('status', 'completed')
     .eq('participant1_type', 'player')
     .not('winner_id', 'is', null)
 
   let teamQuery = supabase
     .from('matches')
-    .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format)')
+    .select('id, phase_id, round, participant1_id, participant2_id, winner_id, tournament_phases(phase_type, format, divisions(tournaments(id, start_date)))')
     .eq('status', 'completed')
     .eq('participant1_type', 'team')
     .not('winner_id', 'is', null)
@@ -155,15 +157,7 @@ export async function GET(req: NextRequest) {
     .from('casual_games')
     .select('player1_name, player1_club, player2_name, player2_club, score1, score2')
 
-  const ytIds = yearTournamentIds!
-  if (ytIds && ytIds.length > 0) {
-    indivQuery = indivQuery.in('tournament_phases.divisions.tournaments.id', ytIds)
-    teamQuery = teamQuery.in('tournament_phases.divisions.tournaments.id', ytIds)
-  }
-  if (year) {
-    const { from, to } = yearRange(year)
-    casualQuery = casualQuery.gte('played_at', from).lte('played_at', to)
-  }
+  casualQuery = casualQuery.gte('played_at', from).lte('played_at', to)
 
   const [
     { data: indivMatches },
@@ -171,8 +165,8 @@ export async function GET(req: NextRequest) {
     { data: casualGames },
   ] = await Promise.all([indivQuery, teamQuery, casualQuery])
 
-  const indiv: MatchRow[] = (indivMatches ?? []) as MatchRow[]
-  const team: MatchRow[] = (teamMatches ?? []) as MatchRow[]
+  const indiv: MatchRow[] = ((indivMatches ?? []) as unknown as MatchRow[]).filter((match) => yearTournamentIds.has(getTournamentId(match) ?? ''))
+  const team: MatchRow[] = ((teamMatches ?? []) as unknown as MatchRow[]).filter((match) => yearTournamentIds.has(getTournamentId(match) ?? ''))
   const casual: CasualRow[] = (casualGames ?? []) as CasualRow[]
 
   // phase별 max(round) 계산

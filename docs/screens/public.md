@@ -133,7 +133,7 @@
 | 접근권한 | 비인증 공개 |
 
 - **주요 기능**: 대회 경기(개인/단체) 및 숏게임 결과를 합산해 라운드·단계별 가중치로 개인 포인트 순위를 산출·표시. 선수명/소속 검색 지원. 포인트 부여 기준 안내 및 승/전·내역(대회/예선/숏게임) breakdown 노출.
-- **입력 항목**: `searchParams.q`(문자열, 선택) — 선수명 또는 소속 부분 일치 필터.
+- **입력 항목**: `searchParams.q`(문자열, 선택) — 선수명 또는 소속 부분 일치 필터. `searchParams.year`(문자열, 선택) — 2026년부터 현재 연도까지 연도 필터.
 - **처리 흐름**: `searchParams` await → 완료된 개인전 매치, 단체전 매치, 전체 casual_games 병렬 조회 → 참가자 id로 players/teams(+members) 조회 → `getMatchRatingPoints()`(단계·포맷·라운드·총라운드·승패)로 매치별 포인트 계산, 단체전은 팀원 전원에 동일 부여, 숏게임 승리는 +10 → 이름|소속 키로 누적 집계 → 포인트·승수 내림차순 정렬 → (검색 시) 필터 → 순위 렌더(1~3위 메달). 60초 ISR.
 - **연동 API/테이블**: Supabase 직접 접근 — `matches`(+tournament_phases join), `players`, `teams`(+team_members), `casual_games`(SELECT). `lib/utils/rating`의 `getMatchRatingPoints`.
 - **주요 컴포넌트**: `components/tournament/RankingsSearchForm`(검색 클라이언트 폼).
